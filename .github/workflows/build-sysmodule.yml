@@ -1,4 +1,4 @@
-name: Build emuiibo sysmodule
+name: Build emuiibo (Ultrahand + sysmodule)
 
 on:
   workflow_dispatch:
@@ -6,6 +6,7 @@ on:
     branches: [opt/freeze]
     paths:
       - 'emuiibo/**'
+      - 'overlay/**'
       - '.github/workflows/build-sysmodule.yml'
 
 permissions:
@@ -22,6 +23,19 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends curl ca-certificates git make build-essential zip
+
+      - name: Install devkitPro libraries for libultrahand
+        run: |
+          dkp-pacman -S --noconfirm --needed \
+            switch-curl switch-zlib switch-minizip switch-mbedtls
+
+      - name: Fetch libultrahand v2.6.5
+        run: |
+          mkdir -p overlay/libultrahand
+          curl -L --retry 3 \
+            https://github.com/ppkantorski/libultrahand/archive/refs/tags/v2.6.5.tar.gz \
+            | tar -xz -C overlay/libultrahand --strip-components=1
+          test -f overlay/libultrahand/ultrahand.mk
 
       - name: Install Rust nightly
         run: |
@@ -43,35 +57,43 @@ jobs:
           git clone --depth 1 https://github.com/switchbrew/libnx.git /tmp/libnx
           make -C /tmp/libnx install -j"$(nproc)"
 
-      - name: Build sysmodule
+      - name: Build sysmodule (128 KiB heap)
         working-directory: emuiibo
         run: |
           set -eux
-          # linked_list_allocator 0.10.5 uses Layout::dangling(), which was
-          # renamed to Layout::dangling_ptr() in nightly-2026-01-19. 0.10.6
-          # contains the fix; the nx crate's "0.10" requirement accepts it.
+          # linked_list_allocator 0.10.5 uses Layout::dangling(), renamed to
+          # Layout::dangling_ptr() in nightly-2026-01-19. 0.10.6 has the fix.
           cargo +nightly-2026-04-01 update -p linked_list_allocator --precise 0.10.6
           cargo +nightly-2026-04-01 nx build --release
-          # cargo-nx can exit 0 even when the underlying cargo build failed,
-          # so verify that an NSP was actually produced.
           test -n "$(find target -type f -name 'emuiibo.nsp' | head -n 1)"
+
+      - name: Build overlay (libultrahand + frosted glass)
+        run: |
+          set -eux
+          make -C overlay -j"$(nproc)"
+          test -f overlay/emuiibo.ovl
+          ls -l overlay/emuiibo.ovl
 
       - name: Collect artifact
         run: |
           set -eux
-          find emuiibo/target -maxdepth 4 -type f \( -name '*.nsp' -o -name '*.nso' -o -name '*.elf' \) -print
           NSP="$(find emuiibo/target -type f -name 'emuiibo.nsp' | head -n 1)"
           test -n "$NSP"
           mkdir -p out/atmosphere/contents/0100000000000352/flags
+          mkdir -p out/switch/.overlays
+          mkdir -p out/emuiibo/overlay
           cp "$NSP" out/atmosphere/contents/0100000000000352/exefs.nsp
           cp emuiibo/toolbox.json out/atmosphere/contents/0100000000000352/toolbox.json
           touch out/atmosphere/contents/0100000000000352/flags/boot2.flag
+          cp overlay/emuiibo.ovl out/switch/.overlays/emuiibo.ovl
+          cp -r overlay/lang out/emuiibo/overlay/
           cd out
-          zip -r ../emuiibo-sys-opt.zip .
+          zip -r ../emuiibo-ultrahand-opt.zip .
 
       - uses: actions/upload-artifact@v4
         with:
-          name: emuiibo-sys-opt
+          name: emuiibo-ultrahand-opt
           path: |
-            emuiibo-sys-opt.zip
+            emuiibo-ultrahand-opt.zip
             emuiibo/target/**/release/emuiibo.nsp
+            overlay/emuiibo.ovl

@@ -46,25 +46,32 @@ TARGET		:=	$(APP_TITLE)
 BUILD		:=	build
 SOURCES		:=	source source/emu source/tr source/ui
 DATA		:=	data
-INCLUDES	:=	include ../libtesla/include
+INCLUDES	:=	include
+# libultrahand: drop-in libtesla replacement that also provides Ultrahand's
+# frosted glass + libultra. Placed at overlay/libultrahand by the build.
+include $(TOPDIR)/libultrahand/ultrahand.mk
 #ROMFS	:=	romfs
 
 #---------------------------------------------------------------------------------
 # options for code generation
 #---------------------------------------------------------------------------------
-ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+ARCH	:=	-march=armv8-a+simd+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 
-CFLAGS	:=	-g -Wall -O2 -ffunction-sections \
+CFLAGS	:=	-g -Wall -O2 -ffunction-sections -fdata-sections \
+			-fomit-frame-pointer \
 			$(ARCH) $(DEFINES)
 
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -DVER_MAJOR=$(VER_MAJOR) -DVER_MINOR=$(VER_MINOR) -DVER_MICRO=$(VER_MICRO)
+# Share one buffer between the glass screenshot and live game reads (~480 KB
+# less overlay memory). The overlay uses dynamic_cast, so RTTI stays enabled.
+CFLAGS	+=	-DUSING_GLASS_ONE_BUFFER_DIRECTIVE=1
 
-CXXFLAGS	:= $(CFLAGS) -fexceptions -std=gnu++20
+CXXFLAGS	:= $(CFLAGS) -fexceptions -std=gnu++23
 
 ASFLAGS	:=	-g $(ARCH)
-LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) -Wl,--as-needed -Wl,--gc-sections
 
-LIBS	:= -lnx
+LIBS	:= -lcurl -lz -lminizip -lmbedtls -lmbedx509 -lmbedcrypto -lnx
 
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level containing

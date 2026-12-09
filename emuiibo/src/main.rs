@@ -22,12 +22,12 @@ use core::panic;
 
 rrt0_define_default_module_name!();
 
-// 256 KiB instead of the old 64 KiB: serde_json, the amiibo/area paths and
-// (when enabled) logging all allocate from this heap. 64 KiB is easy to
-// exhaust, and allocation failure aborts the whole sysmodule (which the game
-// then sees as a freeze). 256 KiB is still negligible next to other
-// sysmodules.
-const CUSTOM_HEAP_SIZE: usize = 0x40000;
+// 128 KiB (2x the upstream 64 KiB): serde_json, the amiibo/area paths and
+// (when enabled) logging all allocate from this heap. Allocation failure
+// aborts the whole sysmodule, which the game sees as a freeze. The logging
+// and hot-path I/O changes above cut most of that churn, so 128 KiB keeps
+// the extra headroom while using less RAM than the 256 KiB test build.
+const CUSTOM_HEAP_SIZE: usize = 0x20000;
 static mut CUSTOM_HEAP: [u8; CUSTOM_HEAP_SIZE] = [0; CUSTOM_HEAP_SIZE];
 
 #[unsafe(no_mangle)]

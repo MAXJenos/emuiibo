@@ -2,8 +2,45 @@
 #include <tr/tr_Translation.hpp>
 #include <ui/ui_TeslaExtras.hpp>
 #include <ui/upng.h>
+#include <cstdio>
+#include <cstring>
 
 namespace ui {
+
+    // The icon is drawn at ~214x90; anything above this is pure waste. More
+    // importantly, upng decodes the whole PNG before we downscale it, so a
+    // 4000x4000 image would allocate ~64 MB and stall/freeze the overlay.
+    static constexpr u64 MaxDecodedPixels = 512ull * 512ull;
+
+    static bool ReadPngDimensions(const char *path, u32 &width, u32 &height) {
+        FILE *file = fopen(path, "rb");
+        if(file == nullptr) {
+            return false;
+        }
+
+        u8 header[24] = {};
+        const auto read = fread(header, 1, sizeof(header), file);
+        fclose(file);
+        if(read != sizeof(header)) {
+            return false;
+        }
+        if(header[0] != 0x89 || header[1] != 'P' || header[2] != 'N' || header[3] != 'G') {
+            return false;
+        }
+        if(memcmp(header + 12, "IHDR", 4) != 0) {
+            return false;
+        }
+
+        width = (static_cast<u32>(header[16]) << 24) |
+                (static_cast<u32>(header[17]) << 16) |
+                (static_cast<u32>(header[18]) << 8) |
+                static_cast<u32>(header[19]);
+        height = (static_cast<u32>(header[20]) << 24) |
+                 (static_cast<u32>(header[21]) << 16) |
+                 (static_cast<u32>(header[22]) << 8) |
+                 static_cast<u32>(header[23]);
+        return (width != 0) && (height != 0);
+    }
 
     bool PngImage::Load(const std::string &png_path, const u32 max_width, const u32 max_height) {
         this->Reset();
@@ -12,6 +49,19 @@ namespace ui {
             auto upng = upng_new_from_file(png_path.c_str());
             if(upng == nullptr) {
                 this->SetError("UpngInvalidFile"_tr);
+                return;
+            }
+
+            // Reject oversized images before upng allocates the full RGBA
+            // buffer. This is the same error the UI already shows for
+            // UPNG_ENOMEM, so users get a clear "image too large" message
+            // instead of a multi-second stall or a freeze.
+            u32 png_width = 0;
+            u32 png_height = 0;
+            if(ReadPngDimensions(png_path.c_str(), png_width, png_height) &&
+               (static_cast<u64>(png_width) * static_cast<u64>(png_height) > MaxDecodedPixels)) {
+                this->SetError("UpngImageTooLarge"_tr);
+                upng_free(upng);
                 return;
             }
 
