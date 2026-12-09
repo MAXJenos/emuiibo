@@ -46,7 +46,15 @@ jobs:
       - name: Build sysmodule
         working-directory: emuiibo
         run: |
+          set -eux
+          # linked_list_allocator 0.10.5 uses Layout::dangling(), which was
+          # renamed to Layout::dangling_ptr() in nightly-2026-01-19. 0.10.6
+          # contains the fix; the nx crate's "0.10" requirement accepts it.
+          cargo +nightly-2026-04-01 update -p linked_list_allocator --precise 0.10.6
           cargo +nightly-2026-04-01 nx build --release
+          # cargo-nx can exit 0 even when the underlying cargo build failed,
+          # so verify that an NSP was actually produced.
+          test -n "$(find target -type f -name 'emuiibo.nsp' | head -n 1)"
 
       - name: Collect artifact
         run: |
