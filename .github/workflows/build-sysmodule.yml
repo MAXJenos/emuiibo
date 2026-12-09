@@ -1,0 +1,67 @@
+name: Build emuiibo sysmodule
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [opt/freeze]
+    paths:
+      - 'emuiibo/**'
+      - '.github/workflows/build-sysmodule.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates git make build-essential zip
+
+      - name: Install Rust nightly
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup.sh
+          sh /tmp/rustup.sh -y --profile minimal --default-toolchain nightly-2026-04-01
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Add rust-src
+        run: |
+          rustup component add rust-src --toolchain nightly-2026-04-01
+
+      - name: Install cargo-nx
+        run: |
+          cargo +nightly-2026-04-01 install cargo-nx \
+            --git https://github.com/aarch64-switch-rs/cargo-nx
+
+      - name: Install libnx
+        run: |
+          git clone --depth 1 https://github.com/switchbrew/libnx.git /tmp/libnx
+          make -C /tmp/libnx install -j"$(nproc)"
+
+      - name: Build sysmodule
+        working-directory: emuiibo
+        run: |
+          cargo +nightly-2026-04-01 nx build --release --locked
+
+      - name: Collect artifact
+        run: |
+          set -eux
+          find emuiibo/target -maxdepth 4 -type f \( -name '*.nsp' -o -name '*.nso' -o -name '*.elf' \) -print
+          NSP="$(find emuiibo/target -type f -name 'emuiibo.nsp' | head -n 1)"
+          test -n "$NSP"
+          mkdir -p out/atmosphere/contents/0100000000000352
+          cp "$NSP" out/atmosphere/contents/0100000000000352/exefs.nsp
+          cd out
+          zip -r ../emuiibo-sys-opt.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emuiibo-sys-opt
+          path: |
+            emuiibo-sys-opt.zip
+            emuiibo/target/**/release/emuiibo.nsp
