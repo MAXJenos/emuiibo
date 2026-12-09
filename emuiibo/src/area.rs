@@ -1,6 +1,7 @@
 use nx::result::*;
 use nx::fs;
 use nx::ipc::sf::nfp;
+use nx::sync;
 use alloc::string::String;
 use alloc::vec::Vec;
 use serde::{Serialize, Deserialize};
@@ -43,7 +44,7 @@ impl ApplicationArea {
 
     pub fn exists(&self) -> bool {
         if self.is_valid() {
-            fsext::exists_file(self.area_file.clone())
+            fsext::exists_file(self.area_file.as_str())
         }
         else {
             false
@@ -92,18 +93,30 @@ impl AccessIdCache {
     }
 }
 
-#[inline(always)]
-pub(crate) fn read_access_id_cache() -> Result<AccessIdCache> {
+// Kept in memory: this file used to be read+rewritten for every area of
+// every virtual amiibo load, on the single-threaded IPC server. Caching it
+// turns the common "nothing changed" case into zero SD I/O.
+static G_ACCESS_ID_CACHE: sync::Mutex<Option<AccessIdCache>> = sync::Mutex::new(None);
+
+fn load_access_id_cache_file() -> Result<AccessIdCache> {
     read_deserialize_json!(ACCESS_ID_CACHE_PATH => AccessIdCache)
 }
 
 pub fn push_access_id_cache(program_id: u64, access_id: nfp::AccessId) -> Result<()> {
-    let mut cache_json = read_access_id_cache().unwrap_or(AccessIdCache::new());
+    let mut cache_guard = G_ACCESS_ID_CACHE.lock();
+    if cache_guard.is_none() {
+        *cache_guard = Some(load_access_id_cache_file().unwrap_or_else(|_| AccessIdCache::new()));
+    }
+    let cache_json = cache_guard.as_mut().unwrap();
 
     let mut found = false;
+    let mut changed = false;
     for entry in cache_json.cache.iter_mut() {
         if entry.program_id == program_id {
-            entry.access_id = access_id;
+            if entry.access_id != access_id {
+                entry.access_id = access_id;
+                changed = true;
+            }
             found = true;
             break;
         }
@@ -111,7 +124,13 @@ pub fn push_access_id_cache(program_id: u64, access_id: nfp::AccessId) -> Result
 
     if !found {
         cache_json.cache.push(amiibo::fmt::VirtualAmiiboAreaEntry { program_id, access_id });
+        changed = true;
     }
-    write_serialize_json!(ACCESS_ID_CACHE_PATH, &cache_json)?;
+
+    if !changed {
+        return Ok(());
+    }
+
+    write_serialize_json!(ACCESS_ID_CACHE_PATH, &*cache_json)?;
     Ok(())
 }

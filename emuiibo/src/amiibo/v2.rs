@@ -30,10 +30,11 @@ pub struct VirtualAmiiboInfo {
 }
 
 fn convert_date(json_date: &Vec<u32>) -> fmt::VirtualAmiiboDate {
+    // Malformed deprecated amiibo.json must not panic at boot.
     fmt::VirtualAmiiboDate {
-        y: json_date[0] as u16,
-        m: json_date[1] as u8,
-        d: json_date[2] as u8
+        y: json_date.get(0).copied().unwrap_or(0) as u16,
+        m: json_date.get(1).copied().unwrap_or(0) as u8,
+        d: json_date.get(2).copied().unwrap_or(0) as u8
     }
 }
 

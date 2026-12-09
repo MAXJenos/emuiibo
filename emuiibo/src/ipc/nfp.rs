@@ -55,7 +55,9 @@ pub fn initialize() -> Result<()> {
     }
     G_STATE.set(Some(EmulationState::new()?));
 
-    G_EMU_HANDLER_THREAD.set(Some(thread::Builder::new().core(thread::ThreadStartCore::Default).priority(thread::ThreadPriority::Set(0x2B)).name("emuiibo.EmuHandler").stack_size(0x1000).spawn(emu_handler_thread_fn)?));
+    // 4 KiB is too tight for a Rust thread that formats log messages; 16 KiB
+    // costs almost nothing and avoids stack-overflow aborts.
+    G_EMU_HANDLER_THREAD.set(Some(thread::Builder::new().core(thread::ThreadStartCore::Default).priority(thread::ThreadPriority::Set(0x2B)).name("emuiibo.EmuHandler").stack_size(0x4000).spawn(emu_handler_thread_fn)?));
 
     Ok(())
 }
@@ -88,7 +90,9 @@ impl EmulationState {
                 nfp::DeviceState::SearchingForTag => {
                     log!("[EmulationState] Virtual Amiibo connected -> device_state = TagFound\n");
                     self.device_state = nfp::DeviceState::TagFound;
-                    self.activate_event.signal().expect("signaling our own event should never fail");
+                    // Never abort the whole sysmodule because a guest event
+                    // could not be signaled.
+                    let _ = self.activate_event.signal();
                 },
                 _ => {}
             },
@@ -96,7 +100,7 @@ impl EmulationState {
                 nfp::DeviceState::TagFound | nfp::DeviceState::TagMounted => {
                     log!("[EmulationState] Virtual Amiibo disconnected -> device_state = SearchingForTag\n");
                     self.device_state = nfp::DeviceState::SearchingForTag;
-                    self.deactivate_event.signal().expect("signaling our own event should never fail");
+                    let _ = self.deactivate_event.signal();
                 },
                 _ => {}
             },
@@ -138,6 +142,7 @@ impl EmulationHandler {
 
     pub fn list_devices(&mut self, mut out_devices: sf::OutPointerBuffer<nfp::DeviceHandle>) -> Result<u32> {
         log!("[{:#X}] ListDevices -- state: {:?}, device_state: {:?}, out_devices: (count: {})\n", self.application_id.0, get_state(), get_device_state(), out_devices.get_count());
+        result_return_unless!(out_devices.get_count() > 0, nfp::rc::ResultDeviceNotFound);
 
         // Note: a DeviceHandle's id != npad_id on official nfp, but we treat them as the same thing since we don't care about it
         // Official nfp would store the npad_id somewhere else for the command below which retrieves it
@@ -232,7 +237,10 @@ impl EmulationHandler {
         // TODO check the pointer for nulls and return appropriate error code
         self.current_opened_area.write(data.get_address(), size)?;
         if let Some(amiibo)  = emu::get_active_virtual_amiibo().as_mut() {
-            amiibo.notify_written()?;
+            // Only amiibo.json (write counter) changed; the Mii/areas files
+            // are untouched. This is on the game's hot path, so avoid the
+            // full four-file save.
+            amiibo.notify_written_info()?;
         }
         Ok(())
     }
@@ -259,7 +267,7 @@ impl EmulationHandler {
                 result_return_if!(application_area.exists(), nfp::rc::ResultAreaNeedsToBeCreated);
                 // TODO check the pointer for nulls and return appropriate error code
                 application_area.create(data.get_address(), data.get_size(), false)?;
-                amiibo.notify_written()
+                amiibo.notify_written_info()
             },
             None => {
                 Err(nfp::rc::ResultDeviceNotFound::make())
@@ -353,8 +361,23 @@ impl EmulationHandler {
 
     pub fn get_npad_id(&mut self, device_handle: nfp::DeviceHandle) -> Result<hid::NpadIdType> {
         log!("[{:#X}] GetNpadId -- device_handle: (fake id: {})\n", self.application_id.0, device_handle.id);
-        
-        Ok(unsafe { core::mem::transmute(device_handle.id) })
+
+        // Never transmute an arbitrary u32 from a client into an enum: an
+        // invalid value would be UB. Clamp to a valid NpadIdType instead.
+        let npad_id = match device_handle.id {
+            0 => hid::NpadIdType::No1,
+            1 => hid::NpadIdType::No2,
+            2 => hid::NpadIdType::No3,
+            3 => hid::NpadIdType::No4,
+            4 => hid::NpadIdType::No5,
+            5 => hid::NpadIdType::No6,
+            6 => hid::NpadIdType::No7,
+            7 => hid::NpadIdType::No8,
+            0x10 => hid::NpadIdType::Other,
+            0x20 => hid::NpadIdType::Handheld,
+            _ => hid::NpadIdType::No1,
+        };
+        Ok(npad_id)
     }
 
     pub fn get_application_area_size(&mut self, device_handle: nfp::DeviceHandle) -> Result<u32> {
@@ -381,7 +404,7 @@ impl EmulationHandler {
                 let application_area = area::ApplicationArea::from_id(&amiibo, self.application_id.0, access_id);
                 // TODO check the pointer for nulls and return appropriate error code
                 application_area.create(data.get_address(), data.get_size(), true)?;
-                amiibo.notify_written()
+                amiibo.notify_written_info()
             },
             None => {
                 Err(nfp::rc::ResultDeviceNotFound::make())

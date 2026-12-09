@@ -32,9 +32,19 @@ pub fn log_string(s: String) {
     log_str(s.as_str())
 }
 
+/// Whether logging is currently enabled.
+///
+/// Callers (especially the `log!` macro) should check this before formatting a
+/// message, so that the common "logging disabled" case doesn't allocate on the
+/// tiny sysmodule heap at all.
+#[inline(always)]
+pub fn is_enabled() -> bool {
+    G_CAN_LOG.load(core::sync::atomic::Ordering::Acquire)
+}
+
 #[inline(always)]
 pub fn log_str(log_str: &str) {
-    if G_CAN_LOG.load(core::sync::atomic::Ordering::Acquire) {
+    if is_enabled() {
         let _ = G_LOG_FILE
             .lock()
             .as_mut()
@@ -52,8 +62,13 @@ macro_rules! log {
     };
     ($fmt:literal, $( $params:expr ),*) => {
         {
-            let msg = alloc::format!($fmt, $( $params ),*);
-            crate::logger::log_string(msg);
+            // Avoid formatting/allocating when logging is disabled. The
+            // sysmodule has a small fixed heap and these logs run on every
+            // nfp IPC request.
+            if crate::logger::is_enabled() {
+                let msg = alloc::format!($fmt, $( $params ),*);
+                crate::logger::log_string(msg);
+            }
         }
     };
 }

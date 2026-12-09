@@ -70,37 +70,38 @@ pub struct VirtualAmiiboRegisterInfo {
 
 // Why did I use this format back then... it's quite annoying to parse
 
+// These parse deprecated (v0.3/v0.4) files at boot. A malformed date/hex
+// string must not panic the whole sysmodule, so fall back to zeroes/skip.
 fn convert_date(info_date: &String) -> fmt::VirtualAmiiboDate {
-    let y_str = &info_date[0..4];
-    let y = u16::from_str_radix(y_str, 10).unwrap();
-
-    let m_str = &info_date[5..7];
-    let m = u8::from_str_radix(m_str, 10).unwrap();
-
-    let d_str = &info_date[8..10];
-    let d = u8::from_str_radix(d_str, 10).unwrap();
+    let y = info_date.get(0..4).and_then(|s| u16::from_str_radix(s, 10).ok()).unwrap_or(0);
+    let m = info_date.get(5..7).and_then(|s| u8::from_str_radix(s, 10).ok()).unwrap_or(0);
+    let d = info_date.get(8..10).and_then(|s| u8::from_str_radix(s, 10).ok()).unwrap_or(0);
 
     fmt::VirtualAmiiboDate { y, m, d }
 }
 
 #[inline]
 fn convert_from_hex(hex: String) -> Vec<u8> {
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
-        .collect::<core::result::Result<Vec<u8>, _>>()
-        .unwrap()
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if let Ok(pair) = core::str::from_utf8(&bytes[i..i + 2]) {
+            if let Ok(value) = u8::from_str_radix(pair, 16) {
+                out.push(value);
+            }
+        }
+        i += 2;
+    }
+    out
 }
 
 #[inline]
 fn get_raw_hex_bytes<const S: usize>(hex: String) -> [u8; S] {
     let mut raw: [u8; S] = [0; S];
     let bytes = convert_from_hex(hex);
-
-    for i in 0..S {
-        raw[i] = bytes[i];
-    }
-
+    let len = core::cmp::min(S, bytes.len());
+    raw[..len].copy_from_slice(&bytes[..len]);
     raw
 }
 

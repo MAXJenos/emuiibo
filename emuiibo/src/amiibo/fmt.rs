@@ -98,8 +98,10 @@ impl VirtualAmiiboInfoOptional {
             last_write_date: self.last_write_date,
             mii_charinfo_file: self.mii_charinfo_file,
             name: self.name,
-            uuid: self.uuid.unwrap(),
-            use_random_uuid: self.use_random_uuid.unwrap(),
+            // Missing optional fields must not panic: old/hand-edited
+            // amiibo.json files are common.
+            uuid: self.uuid.unwrap_or_default(),
+            use_random_uuid: self.use_random_uuid.unwrap_or(false),
             version: self.version,
             write_counter: self.write_counter
         }
@@ -142,9 +144,12 @@ pub fn generate_areas_json(path: String) -> Result<Option<nfp::AccessId>> {
                 if let Ok(name) = entry.name.get_str() {
                     // 0x<hex-access-id>.bin
                     if name.ends_with(".bin") && name.starts_with("0x") && (name.len() == 2 + 8 + 4) {
-                        let hex_access_id_str = &name[2..2 + 8];
-                        if let Ok(access_id) = u32::from_str_radix(hex_access_id_str, 16) {
-                            access_ids.push(access_id);
+                        // `get` instead of direct slicing: a non-ASCII file
+                        // name must not panic the sysmodule.
+                        if let Some(hex_access_id_str) = name.get(2..2 + 8) {
+                            if let Ok(access_id) = u32::from_str_radix(hex_access_id_str, 16) {
+                                access_ids.push(access_id);
+                            }
                         }
                     }
                 }
@@ -172,6 +177,17 @@ pub fn generate_areas_json(path: String) -> Result<Option<nfp::AccessId>> {
     write_serialize_json!(areas_json_path.as_str(), &areas)?;
 
     Ok(access_id)
+}
+
+/// Truncate a string to at most `max_bytes` bytes without splitting a UTF-8
+/// character. The nfp name fields are byte-limited, but names can be
+/// Japanese/Chinese/emoji, and slicing at a raw byte offset would panic.
+fn truncate_utf8(name: &str, max_bytes: usize) -> &str {
+    let mut end = core::cmp::min(name.len(), max_bytes);
+    while end > 0 && !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
 }
 
 #[derive(Clone, Debug)]
@@ -290,32 +306,42 @@ impl VirtualAmiibo {
 
     pub fn update_area_program_id(&mut self, access_id: nfp::AccessId, program_id: ncm::ProgramId) -> Result<()> {
         self.ensure_area_registered(access_id, DEFAULY_EMPTY_AREA_PROGRAM_ID);
-        
+
+        let mut changed = false;
         for area_entry in &mut self.areas.areas {
             if area_entry.access_id == access_id {
-                area_entry.program_id = program_id.0;
+                if area_entry.program_id != program_id.0 {
+                    area_entry.program_id = program_id.0;
+                    changed = true;
+                }
                 break;
             }
         }
 
-        self.save()
+        // This runs on every OpenApplicationArea, on the single-threaded IPC
+        // server. Rewriting amiibo.json + the Mii file + the flag + areas.json
+        // (the old `save()`) just to record an unchanged program id caused
+        // long SD stalls. Only write areas.json, and only if it changed.
+        if changed {
+            self.save_areas()?;
+        }
+        Ok(())
     }
 
     pub fn set_uuid_info(&mut self, uuid_info: VirtualAmiiboUuidInfo) -> Result<()> {
         self.info.uuid = Vec::from(uuid_info.uuid);
         self.info.use_random_uuid = uuid_info.use_random_uuid;
 
-        self.save()
+        self.save_info()
     }
 
     pub fn produce_data(&self) -> Result<VirtualAmiiboData> {
         let mut data: VirtualAmiiboData = Default::default();
 
-        for i in 0..data.uuid_info.uuid.len() {
-            data.uuid_info.uuid[i] = self.info.uuid[i];
-        }
+        let uuid_len = core::cmp::min(self.info.uuid.len(), data.uuid_info.uuid.len());
+        data.uuid_info.uuid[..uuid_len].copy_from_slice(&self.info.uuid[..uuid_len]);
         data.uuid_info.use_random_uuid = self.info.use_random_uuid;
-        data.name.set_str(self.info.name.as_str())?;
+        data.name.set_str(truncate_utf8(&self.info.name, 40))?;
         data.first_write_date = self.info.first_write_date.to_date();
         data.last_write_date = self.info.last_write_date.to_date();
         data.mii_charinfo = self.mii_charinfo;
@@ -353,7 +379,7 @@ impl VirtualAmiibo {
         Ok(nfp::RegisterInfo {
             mii_charinfo: self.mii_charinfo,
             first_write_date: self.info.first_write_date.to_date(),
-            name: util::ArrayString::from_str(&self.info.name[0..self.info.name.len().min(10)]),
+            name: util::ArrayString::from_str(truncate_utf8(&self.info.name, 10)),
             font_region: 0,
             reserved: [0; 0x7A]
         })
@@ -401,7 +427,7 @@ impl VirtualAmiibo {
         Ok(nfp::RegisterInfoPrivate {
             mii_store_data: mii::StoreData::from_charinfo(self.mii_charinfo)?,
             first_write_date: self.info.first_write_date.to_date(),
-            name: util::ArrayString::from_str(&self.info.name.clone()[0..self.info.name.len().min(10)]),
+            name: util::ArrayString::from_str(truncate_utf8(&self.info.name, 10)),
             font_region: 0,
             reserved: [0; 0x8E]
         })
@@ -451,9 +477,18 @@ impl VirtualAmiibo {
         self.notify_written()
     }
 
-    pub fn save(&self) -> Result<()> {
+    pub fn save_info(&self) -> Result<()> {
         let amiibo_json_path = format!("{}/amiibo.json", self.path);
-        write_serialize_json!(amiibo_json_path.as_str(), &self.info)?;
+        write_serialize_json!(amiibo_json_path.as_str(), &self.info)
+    }
+
+    pub fn save_areas(&self) -> Result<()> {
+        let areas_json_path = format!("{}/areas.json", self.path);
+        write_serialize_json!(areas_json_path.as_str(), &self.areas)
+    }
+
+    pub fn save(&self) -> Result<()> {
+        self.save_info()?;
 
         let amiibo_flag_path = format!("{}/amiibo.flag", self.path);
         let _ = fs::create_file(amiibo_flag_path.as_str(), 0, fs::FileAttribute::None());
@@ -463,17 +498,27 @@ impl VirtualAmiibo {
         let mut mii_charinfo_file = fs::open_file(mii_charinfo_path.as_str(), fs::FileOpenOption::Create() | fs::FileOpenOption::Write() | fs::FileOpenOption::Append())?;
         mii_charinfo_file.write_val::<_, true>(&self.mii_charinfo)?;
 
-        let areas_json_path = format!("{}/areas.json", self.path);
-        write_serialize_json!(areas_json_path.as_str(), &self.areas)?;
-
-        Ok(())
+        self.save_areas()
     }
 
-    pub fn notify_written(&mut self) -> Result<()> {
+    fn bump_write_counter(&mut self) {
         if self.info.write_counter < 0xFFFF {
             self.info.write_counter += 1;
         }
+    }
+
+    /// Full save: use when the Mii, name or area list changed.
+    pub fn notify_written(&mut self) -> Result<()> {
+        self.bump_write_counter();
         self.save()
+    }
+
+    /// Hot-path save: only the write counter changed. The area file itself has
+    /// already been written by the caller; amiibo.json is the only other file
+    /// that needs updating.
+    pub fn notify_written_info(&mut self) -> Result<()> {
+        self.bump_write_counter();
+        self.save_info()
     }
 }
 

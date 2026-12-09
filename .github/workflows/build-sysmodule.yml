@@ -46,7 +46,7 @@ jobs:
       - name: Build sysmodule
         working-directory: emuiibo
         run: |
-          cargo +nightly-2026-04-01 nx build --release --locked
+          cargo +nightly-2026-04-01 nx build --release
 
       - name: Collect artifact
         run: |
