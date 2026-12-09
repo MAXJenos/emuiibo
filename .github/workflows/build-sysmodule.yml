@@ -26,8 +26,9 @@ jobs:
 
       - name: Install devkitPro libraries for libultrahand
         run: |
+          # switch-zlib also ships libminizip.a; there is no switch-minizip package.
           dkp-pacman -S --noconfirm --needed \
-            switch-curl switch-zlib switch-minizip switch-mbedtls
+            switch-curl switch-zlib switch-mbedtls
 
       - name: Fetch libultrahand v2.6.5
         run: |
