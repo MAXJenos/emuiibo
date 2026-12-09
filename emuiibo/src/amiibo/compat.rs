@@ -49,6 +49,16 @@ fn convert_deprecated_virtual_amiibos_in_dir(path: &str) -> Result<()> {
             let entry_path = format!("{}/{:?}", path, entry.name);
             log!("Analyzing entry '{}'...\n", entry_path);
 
+            // Current-format virtual amiibos carry an amiibo.flag. Don't probe
+            // them as v1/v2/v3: that opens several files per amiibo on every
+            // boot, which gets slow with a large collection and delays the
+            // sysmodule (and therefore nfp service) becoming ready.
+            let modern_amiibo_flag = format!("{}/amiibo.flag", entry_path);
+            if fs::get_entry_type(modern_amiibo_flag.as_str()).is_ok() {
+                log!("Already a current virtual amiibo, skipping...\n");
+                continue;
+            }
+
             let maybe_new_amiibo = {
                 if let Ok(v1_amiibo) = v1::VirtualAmiibo::try_load(entry_path.clone()) {
                     log!("Loaded v1 amiibo {:?} - converting it...\n", v1_amiibo);

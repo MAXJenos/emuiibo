@@ -57,18 +57,23 @@ impl ApplicationArea {
         self.write(data, data_size)
     }
 
-    /// SAFETY: `data` must be a valid, non-null pointer
+    /// SAFETY: for `data_size > 0`, `data` must point to `data_size` readable bytes.
     pub fn write(&self, data: *const u8, data_size: usize) -> Result<()> {
         let _ = fs::remove_file(self.area_file.as_str());
         let mut file = fs::open_file(self.area_file.as_str(), fs::FileOpenOption::Create() | fs::FileOpenOption::Write() | fs::FileOpenOption::Append())?;
-        file.write_array::<_, true>(unsafe { core::slice::from_raw_parts(data,data_size) })?;
+        // Avoid from_raw_parts() with a null pointer for zero-sized writes.
+        if data_size > 0 {
+            file.write_array::<_, true>(unsafe { core::slice::from_raw_parts(data, data_size) })?;
+        }
         Ok(())
     }
 
-    /// SAFETY: `data` must be a valid, non-null pointer
+    /// SAFETY: for `data_size > 0`, `data` must point to `data_size` writable bytes.
     pub unsafe fn read(&self, data: *mut u8, data_size: usize) -> Result<()> {
         let mut file = fs::open_file(self.area_file.as_str(), fs::FileOpenOption::Read())?;
-        file.read_array(unsafe { core::slice::from_raw_parts_mut(data, data_size) })?;
+        if data_size > 0 {
+            file.read_array(unsafe { core::slice::from_raw_parts_mut(data, data_size) })?;
+        }
         Ok(())
     }
 

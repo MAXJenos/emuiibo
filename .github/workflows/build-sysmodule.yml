@@ -54,8 +54,10 @@ jobs:
           find emuiibo/target -maxdepth 4 -type f \( -name '*.nsp' -o -name '*.nso' -o -name '*.elf' \) -print
           NSP="$(find emuiibo/target -type f -name 'emuiibo.nsp' | head -n 1)"
           test -n "$NSP"
-          mkdir -p out/atmosphere/contents/0100000000000352
+          mkdir -p out/atmosphere/contents/0100000000000352/flags
           cp "$NSP" out/atmosphere/contents/0100000000000352/exefs.nsp
+          cp emuiibo/toolbox.json out/atmosphere/contents/0100000000000352/toolbox.json
+          touch out/atmosphere/contents/0100000000000352/flags/boot2.flag
           cd out
           zip -r ../emuiibo-sys-opt.zip .
 
