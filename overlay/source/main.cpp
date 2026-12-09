@@ -24,7 +24,8 @@ namespace {
     constexpr auto ActionKeyDisableRandomUuid = HidNpadButton_ZL;
     
     inline std::string GetActionKeyGlyph(const u64 action_key) {
-        for(const auto &info : tsl::impl::KEYS_INFO) {
+        // libultrahand moved KEYS_INFO from tsl::impl to ult:.
+        for(const auto &info : ult::KEYS_INFO) {
             if(info.key == action_key) {
                 return info.glyph;
             }
